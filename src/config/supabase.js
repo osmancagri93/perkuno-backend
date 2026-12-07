@@ -10,11 +10,14 @@ if (!supabaseUrl || !supabaseAnonKey || !supabaseServiceRoleKey) {
 }
 
 // Kullanıcı işlemleri için anonim istemci (RLS politikaları geçerli)
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
+const createAuthClient = () => createClient(supabaseUrl, supabaseAnonKey, {
+  auth: { persistSession: false, autoRefreshToken: false },
+});
+const supabase = createAuthClient();
 
 // Admin işlemleri için servis rol istemcisi (RLS bypass - sadece backend'de kullan)
 const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey, {
   auth: { persistSession: false },
 });
 
-module.exports = { supabase, supabaseAdmin };
+module.exports = { supabase, supabaseAdmin, createAuthClient };

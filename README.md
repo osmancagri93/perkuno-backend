@@ -1,6 +1,6 @@
 # 2BS Fiyat API
 
-Fiyat ve mağaza panelleri aynı Express API'sini kullanır. Anket API'si ayrı servistir; kullanıcı kimliği ortak Supabase Auth, `profiles` ve `user_roles` tablolarından gelir.
+Fiyat ve mağaza panelleri aynı Express API modülünü kullanır. Kaynak bu klasördedir; `Esitle-Fiyat-Arka-Uc.ps1` modülü Anket Backend içine eşitler. Üretimde mevcut Anket Render servisi `/fiyat-api/*` yolundan bu modülü sunar. Anket ekranları ve API yolları ayrı kalır; kullanıcı kimliği ortak Supabase Auth, `profiles` ve `user_roles` tablolarından gelir.
 
 ## Yerel çalıştırma
 
@@ -10,22 +10,24 @@ Kök klasörde `Start-Local.ps1` anket, yönetici ve fiyat servislerini sırası
 
 ## Veritabanı geçişi
 
-Mevcut ortak Supabase projesinde `database/schema.sql` dosyasını çalıştırmayın; bu dosya sıfırdan kurulum şemasıdır. Fiyat incelemesi için 010, atomik fiyat kaydı için 016, mağaza başvurusu ve incelemesi için 017 geçişi gerekir. Aradaki 011–015 anket geçişleri kendi sırasıyla uygulanmalıdır. 018 anket yanıt/soru sürümünü, 019 ise ürün/bölge fiyat görünümleri ve atomik görev ödülünü kurar. 018 ve 019 ortak projede uygulandı; `node shared/fiyat-yeni-gecis-denetimi.js` ve geçici hesaplarla `node shared/fiyat-uctan-uca-dogrulama.js --calistir` başarılı oldu. Katalog ürünleri yönetici ekranından eklenir.
+Mevcut ortak Supabase projesinde `database/schema.sql` dosyasını çalıştırmayın; bu dosya sıfırdan kurulum şemasıdır. Fiyat incelemesi için 010, atomik fiyat kaydı için 016, mağaza başvurusu ve incelemesi için 017 geçişi gerekir. Aradaki 011–015 anket geçişleri kendi sırasıyla uygulanmalıdır. 018 anket yanıt/soru sürümünü, 019 ürün/bölge fiyat görünümleri ve atomik görev ödülünü, 020 barkod indeksini, 021 özel fiyat kanıtını, 022 geçici ürün başvurusu ve ayrı ürün fotoğrafını kurar. 021 ve 022 ortak projede salt okunur denetim ve geçici hesaplarla uçtan uca doğrulandı; test verisi temizlendi. Katalog ürünleri yönetici ekranından eklenir veya başvuru incelemesiyle açılır.
 
 ## Mevcut uçlar
 
 - `POST /api/auth/login`, `POST /api/auth/register`, `POST /api/auth/fiyat-erisimini-ac`, `GET /api/auth/me`
 - `GET /api/katalog/urunler`, `GET /api/katalog/urunler/:id`, `GET /api/katalog/kategoriler`, `GET /api/katalog/bolgeler`, `GET /api/katalog/magazalar`
+- `POST/GET /api/urun-basvurulari`, `POST/GET /api/urun-basvurulari/:id/fotograf` (kullanıcı başvurusu ve özel ürün fotoğrafı)
 - `POST /api/prices` (UUID `request_id`, fiyat, etkin mağaza, bölge ve katalog ürünü veya serbest ürün adı gerekir), `GET /api/prices`, `GET /api/prices/summary/today`
+- `POST /api/prices/:id/kanit/:tur`, `GET /api/prices/:id/kanitlar` (incelemedeki fiyatın ürün önü / raf etiketi kanıtları)
 - `GET /api/rewards`, `GET /api/rewards/summary`, `GET /api/tasks`, `POST /api/tasks/:id/claim`, `GET /api/bildirimler`
 - `GET/PATCH /api/stores/me`, `GET /api/stores/me/products` (onaylı fiyat kayıtları)
 - `GET/POST /api/stores/me/urunler`, `PATCH /api/stores/me/urunler/:id` (mağazaya ait ürün takibi)
 - `GET/POST /api/stores/me/subeler`, `PATCH /api/stores/me/subeler/:id` ve mağaza analiz uçları
 - `GET /api/stores/me/market` (Basic ve Premium), `GET /api/stores/me/competitor-analysis` ve `GET /api/stores/me/analizler` (Premium)
 
-Fiyat web istemcisi doğrudan `:3003` adresinde `/api`, Anket ile aynı origin'deki `:3001/fiyat/` ve üretimde `/fiyat-api` yolunu kullanır. Vercel yönlendirmesi `2BS Anket Paneli/vercel.json` dosyasındadır. Render'da Fiyat API için `fiyat-api.tobusinessservice.com` özel alan adı ve üretimde `ALLOWED_ORIGINS=https://tobusinessservice.com` gerekir. Ön yüzü Vercel projesine almadan önce kökte `Esitle-Fiyat-Paneli.ps1` çalıştırın.
+Fiyat web istemcisi doğrudan `:3003` adresinde `/api`, Anket ile aynı origin'deki `:3001/fiyat/` ve üretimde `/fiyat-api` yolunu kullanır. Vercel yönlendirmesi `2BS Anket Paneli/vercel.json` dosyasındadır ve mevcut `api.tobusinessservice.com` Render servisine gider. Ön yüzü yayımlamadan önce `Esitle-Fiyat-Paneli.ps1`, arka ucu yayımlamadan önce `Esitle-Fiyat-Arka-Uc.ps1` çalıştırılır.
 
-Fiyat Backend için ayrı yerel Git deposu hazırlandı; uzak GitHub adresi henüz bağlı değildir. Render'a bağlanacak depoya `package.json`, `package-lock.json`, `src/`, `render.yaml` ve testler gönderilir. `.gitignore`, gerçek `.env` dosyasını ve `node_modules/` klasörünü dışarıda tutar. `render.yaml` içindeki üç Supabase değişkeni Render kurulumunda gizli değer olarak girilir; özel alan adı Render panelinden eklenir ve Porkbun DNS kaydı Render'ın verdiği hedefe yönlendirilir. Render sağlık adresi `/health` olmalıdır.
+Fiyat Backend ayrı yerel Git deposu geliştirme kaynağı olarak kalır; üretim için yeni GitHub deposu, Render servisi veya Porkbun alt alan adı gerekmez. Mevcut Anket Backend deposu Sharp bağımlılığı ve eşitlenen modülü içerir. Render sağlık denetimi `/health`, Fiyat modülü sağlık denetimi `/fiyat-api/health` adresindedir. Gerçek `.env` dosyaları ve `node_modules/` Git dışında tutulur.
 
 Fiyat girişindeki “Şifremi unuttum” bağlantısı ortak Anket Paneli kurtarma sayfasına gider; yenileme bağlantısı anket kök yolundaki `reset-password.html` sayfasını açar. Bu dönüş adresinin Supabase Auth izinli yönlendirme adresleri arasında olması gerekir. Mağaza ürün detayları yalnızca mağazanın gerçek onaylı fiyat kayıtlarını gösterir.
 

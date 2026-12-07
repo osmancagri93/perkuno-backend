@@ -19,18 +19,19 @@ yonlendirici.get('/', asenkronRota(async (istek, yanit) => {
   }
   const fiyatlar = (fiyatSonucu.data || []).map(kayit => ({
     id: `fiyat-${kayit.id}`,
-    baslik: kayit.status === 'approved' ? 'Fiyat girişiniz onaylandı'
-      : kayit.status === 'rejected' ? 'Fiyat girişiniz reddedildi'
-        : 'Fiyat girişiniz incelemede',
+    baslik: `Fiyat kaydı: ${kayit.status === 'approved' ? 'Onaylandı'
+      : kayit.status === 'rejected' ? 'Reddedildi'
+        : ['pending', 'needs_review'].includes(kayit.status) ? 'İncelemede' : 'Durum bilinmiyor'}`,
     aciklama: kayit.products?.name || kayit.urun_adi_serbest || 'Ürün',
     tarih: kayit.created_at,
-    baglanti: `price-history.html`,
+    baglanti: 'price-history.html',
   }));
   const oduller = (odulSonucu.data || []).filter(kayit => kayit.status !== 'cancelled')
     .map(kayit => ({
       id: `odul-${kayit.id}`,
-      baslik: kayit.status === 'paid' ? 'Ödülünüz ödendi'
-        : kayit.status === 'approved' ? 'Ödülünüz onaylandı' : 'Ödülünüz incelemede',
+      baslik: `Ödül kaydı: ${kayit.status === 'paid' ? 'İşlendi'
+        : kayit.status === 'approved' ? 'Onaylandı'
+          : kayit.status === 'pending' ? 'İncelemede' : 'Durum bilinmiyor'}`,
       aciklama: `${Number(kayit.amount || 0).toLocaleString('tr-TR')} TL · ${Number(kayit.credit || 0)} kredi`,
       tarih: kayit.created_at,
       baglanti: 'rewards.html',

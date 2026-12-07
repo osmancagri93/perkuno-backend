@@ -6,6 +6,8 @@ const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const kimlikRotalari = require('./routes/auth');
 const fiyatRotalari = require('./routes/fiyat-kayitlari');
+const fiyatKanitlariRotalari = require('./routes/fiyat-kanitlari');
+const urunBasvurulariRotalari = require('./routes/urun-basvurulari');
 const odulRotalari = require('./routes/rewards');
 const magazaRotalari = require('./routes/stores');
 const magazaYonetimiRotalari = require('./routes/magaza-yonetimi');
@@ -23,6 +25,38 @@ function kokeneIzinVarMi(koken) {
     .split(',').map(deger => deger.trim()).includes(koken);
 }
 
+function fiyatRotalariniOlustur() {
+  const yonlendirici = express.Router();
+  yonlendirici.use(rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: Number(process.env.RATE_LIMIT_GENERAL_MAX || 2000),
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: istek => istek.method === 'OPTIONS',
+    message: { error: 'Çok fazla istek gönderildi. Lütfen daha sonra tekrar deneyin.' },
+  }));
+  yonlendirici.use(express.json({ limit: '1mb' }));
+  yonlendirici.use(express.urlencoded({ extended: true }));
+  const hassasKimlikSiniri = rateLimit({
+    windowMs: 15 * 60 * 1000, max: 30,
+    standardHeaders: true, legacyHeaders: false,
+    skip: istek => !['POST:/login', 'POST:/register', 'POST:/forgot-password'].includes(`${istek.method}:${istek.path}`),
+  });
+  yonlendirici.use('/auth', hassasKimlikSiniri, kimlikRotalari);
+  yonlendirici.use('/prices', fiyatRotalari);
+  yonlendirici.use('/prices', fiyatKanitlariRotalari);
+  yonlendirici.use('/urun-basvurulari', urunBasvurulariRotalari);
+  yonlendirici.use('/rewards', odulRotalari);
+  yonlendirici.use('/stores', magazaRotalari);
+  yonlendirici.use('/stores', magazaYonetimiRotalari);
+  yonlendirici.use('/tasks', gorevRotalari);
+  yonlendirici.use('/katalog', katalogRotalari);
+  yonlendirici.use('/bildirimler', bildirimRotalari);
+  yonlendirici.use((_istek, yanit) => yanit.status(404).json({ error: 'API adresi bulunamadı.' }));
+  yonlendirici.use(errorHandler);
+  return yonlendirici;
+}
+
 function uygulamaOlustur() {
   const uygulama = express();
   uygulama.set('trust proxy', 1);
@@ -32,35 +66,11 @@ function uygulamaOlustur() {
       ? devam(null, true) : devam(new Error('CORS')),
     credentials: true,
   }));
-  uygulama.use('/api', rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: Number(process.env.RATE_LIMIT_GENERAL_MAX || 2000),
-    standardHeaders: true,
-    legacyHeaders: false,
-    skip: istek => istek.method === 'OPTIONS',
-    message: { error: 'Çok fazla istek gönderildi. Lütfen daha sonra tekrar deneyin.' },
-  }));
-  uygulama.use(express.json({ limit: '1mb' }));
-  uygulama.use(express.urlencoded({ extended: true }));
-
   uygulama.get('/health', (_istek, yanit) => yanit.json({
     status: 'ok', panel: 'fiyat', local_test: process.env.LOCAL_PROFILE_TEST === '1',
     ts: new Date().toISOString(),
   }));
-  const hassasKimlikSiniri = rateLimit({
-    windowMs: 15 * 60 * 1000, max: 30,
-    standardHeaders: true, legacyHeaders: false,
-    skip: istek => !['POST:/login', 'POST:/register', 'POST:/forgot-password'].includes(`${istek.method}:${istek.path}`),
-  });
-  uygulama.use('/api/auth', hassasKimlikSiniri, kimlikRotalari);
-  uygulama.use('/api/prices', fiyatRotalari);
-  uygulama.use('/api/rewards', odulRotalari);
-  uygulama.use('/api/stores', magazaRotalari);
-  uygulama.use('/api/stores', magazaYonetimiRotalari);
-  uygulama.use('/api/tasks', gorevRotalari);
-  uygulama.use('/api/katalog', katalogRotalari);
-  uygulama.use('/api/bildirimler', bildirimRotalari);
-  uygulama.use('/api', (_istek, yanit) => yanit.status(404).json({ error: 'API adresi bulunamadı.' }));
+  uygulama.use('/api', fiyatRotalariniOlustur());
 
   if (process.env.NODE_ENV === 'development') {
     const panelDizini = path.join(__dirname, '..', '..', '2BS Fiyat Paneli');
@@ -71,4 +81,4 @@ function uygulamaOlustur() {
   return uygulama;
 }
 
-module.exports = { uygulamaOlustur, kokeneIzinVarMi };
+module.exports = { uygulamaOlustur, fiyatRotalariniOlustur, kokeneIzinVarMi };

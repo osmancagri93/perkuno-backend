@@ -1,5 +1,7 @@
 // JWT / Supabase token doğrulama middleware'i
 const { supabaseAdmin } = require('../config/supabase');
+const { yasalOnayAyarlari, kullaniciOnayDurumu, onayGerekliYaniti } =
+  require('../domain/legal-consent');
 
 /**
  * İstek başlığındaki Bearer token'ı doğrular.
@@ -14,6 +16,21 @@ async function authenticate(req, res, next) {
       return res.status(401).json({ error: 'Geçersiz veya süresi dolmuş token.' });
     }
     req.user = data.user;
+    const yol = req.originalUrl.split('?')[0];
+    const onayYolu = /\/auth\/(?:consent|consent-status|logout)\/?$/.test(yol);
+    const ayarlar = yasalOnayAyarlari();
+    if (ayarlar.enabled && !onayYolu) {
+      if (!ayarlar.configured) {
+        return res.status(503).json({ error: 'Yasal belge ayarları eksik.' });
+      }
+      let durum;
+      try { durum = await kullaniciOnayDurumu(supabaseAdmin, req.user, ayarlar); }
+      catch (hata) {
+        console.error('[perkuno-yasal-onay]', hata);
+        return res.status(503).json({ error: 'Yasal belge onay durumu alınamadı.' });
+      }
+      if (durum.required) return res.status(428).json(onayGerekliYaniti(ayarlar));
+    }
     next();
   } catch (hata) { next(hata); }
 }

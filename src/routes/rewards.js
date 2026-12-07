@@ -2,47 +2,56 @@
 const router = require('express').Router();
 const { supabaseAdmin } = require('../config/supabase');
 const { authenticate, requireRole } = require('../middleware/auth');
+const { odulOzetiniGetir } = require('../domain/odul-ozeti');
 
 function sayisalToplam(kayitlar, alan) {
   return kayitlar.reduce((toplam, kayit) => toplam + Number(kayit[alan] || 0), 0);
 }
 
+function pozitifTamSayi(deger, varsayilan, enFazla) {
+  if (deger === undefined) return varsayilan;
+  if (typeof deger !== 'string' || !/^[1-9]\d*$/.test(deger)) return null;
+  const sayi = Number(deger);
+  return Number.isSafeInteger(sayi) && sayi <= enFazla ? sayi : null;
+}
+
 // ── Kullanıcının ödül geçmişi ─────────────────────────────────
 router.get('/', authenticate, async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('rewards')
-    .select('*')
-    .eq('user_id', req.user.id)
-    .order('created_at', { ascending: false });
-
-  if (error) return res.status(500).json({ error: 'Ödüller alınamadı.' });
-  res.json(data);
+  const page = pozitifTamSayi(req.query.page, 1, 1000000);
+  const limit = pozitifTamSayi(req.query.limit, 20, 100);
+  if (!page || !limit || !Number.isSafeInteger((page - 1) * limit)) {
+    return res.status(422).json({ error: 'Geçersiz ödül sayfası veya sayfa boyutu.' });
+  }
+  try {
+    const { data, error, count } = await supabaseAdmin
+      .from('rewards')
+      .select('*', { count: 'exact' })
+      .eq('user_id', req.user.id)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range((page - 1) * limit, page * limit - 1);
+    if (error) throw error;
+    if (!Array.isArray(data) || !Number.isSafeInteger(count)) {
+      throw new TypeError('Ödül sayfası eksik döndü.');
+    }
+    if (data.length > limit || (page - 1) * limit + data.length < count && data.length < limit) {
+      throw new TypeError('Ödül sayfası kısmi döndü.');
+    }
+    res.json({ data, total: count, page, limit, complete: true });
+  } catch (error) {
+    console.error('[fiyat-rewards]', error);
+    res.status(503).json({ error: 'Ödül geçmişi eksiksiz alınamadı. Lütfen yeniden deneyin.' });
+  }
 });
 
 // ── Özet (toplam kazanç, bekleyen vb.) ───────────────────────
 router.get('/summary', authenticate, async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('rewards')
-    .select('amount, credit, status, created_at')
-    .eq('user_id', req.user.id);
-
-  if (error) return res.status(500).json({ error: 'Özet alınamadı.' });
-
-  const today   = new Date().toISOString().slice(0, 10);
-  const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-
-  const paid = data.filter(r => r.status === 'paid');
-
-  const summary = {
-    total_earned:   sayisalToplam(paid, 'amount'),
-    pending_amount: sayisalToplam(data.filter(r => r.status === 'pending' || r.status === 'approved'), 'amount'),
-    today_earned:   sayisalToplam(paid.filter(r => (r.created_at || '').slice(0, 10) === today), 'amount'),
-    weekly_earned:  sayisalToplam(paid.filter(r => (r.created_at || '').slice(0, 10) >= weekAgo), 'amount'),
-    total_credit:   sayisalToplam(data, 'credit'),
-    total_rewards:  data.length,
-  };
-
-  res.json(summary);
+  try {
+    res.json(await odulOzetiniGetir(supabaseAdmin, req.user.id));
+  } catch (error) {
+    console.error('[fiyat-rewards-summary]', error);
+    res.status(503).json({ error: 'Ödül özeti eksiksiz hesaplanamadı. Lütfen yeniden deneyin.' });
+  }
 });
 
 // ── Admin: Ödülü onayla / iptal et ───────────────────────────

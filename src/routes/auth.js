@@ -1,9 +1,47 @@
 // Auth route'ları - kayıt, giriş, profil
 const router   = require('express').Router();
 const { body, validationResult } = require('express-validator');
-const { supabase, supabaseAdmin } = require('../config/supabase');
+const { supabase, supabaseAdmin, createAuthClient = () => supabase } = require('../config/supabase');
 const { authenticate } = require('../middleware/auth');
 const { asenkronRota } = require('../middleware/asenkron-rota');
+const { yasalOnayAyarlari, tumBelgelerIsaretliMi, kullaniciOnayDurumu,
+  onaylariKaydet } = require('../domain/legal-consent');
+
+router.get('/consent-config', (_req, res) => {
+  const ayarlar = yasalOnayAyarlari();
+  res.json({ enabled: ayarlar.enabled, configured: ayarlar.configured,
+    consent_version: ayarlar.consent_version });
+});
+
+router.get('/consent-status', authenticate, asenkronRota(async (req, res) => {
+  try {
+    const durum = await kullaniciOnayDurumu(supabaseAdmin, req.user);
+    res.json(durum);
+  } catch (hata) {
+    console.error('[perkuno-onay-durumu]', hata);
+    res.status(503).json({ error: 'Yasal belge onay durumu alınamadı.' });
+  }
+}));
+
+router.post('/consent', authenticate, asenkronRota(async (req, res) => {
+  const ayarlar = yasalOnayAyarlari();
+  if (!ayarlar.enabled) return res.status(409).json({ error: 'Yasal belge onay akışı etkin değil.' });
+  if (!ayarlar.configured) return res.status(503).json({ error: 'Yasal belge ayarları eksik.' });
+  if (!tumBelgelerIsaretliMi(req.body.consent)) {
+    return res.status(422).json({ error: 'Üç yasal belge adımı tamamlanmalı.' });
+  }
+  try {
+    const kaynak = req.user.app_metadata?.provider === 'google'
+      ? 'oauth_first_login' : 'authenticated_login';
+    const durum = await onaylariKaydet(supabaseAdmin, req.user.id,
+      ayarlar, kaynak);
+    res.status(201).json({ consent_version: ayarlar.consent_version,
+      accepted_at: durum.accepted_at });
+  } catch (hata) {
+    console.error('[perkuno-onay-kayit]', hata);
+    res.status(503).json({ error: 'Yasal belge onayı kaydedilemedi.' });
+  }
+}));
 
 // ── Kayıt ────────────────────────────────────────────────────
 router.post('/register',
@@ -24,6 +62,21 @@ router.post('/register',
       return res.status(422).json({ error: 'Doğrulama hatası.', details: errors.array() });
     }
 
+    const yasalAyarlar = yasalOnayAyarlari();
+    if (!yasalAyarlar.configured) {
+      return res.status(503).json({ error: 'Yasal belge ayarları eksik.' });
+    }
+    if (yasalAyarlar.enabled) {
+      if (!tumBelgelerIsaretliMi(req.body.consent)) {
+        return res.status(422).json({ error: 'Üç yasal belge adımı tamamlanmalı.' });
+      }
+      const { error: tabloHatasi } = await supabaseAdmin
+        .from('perkuno_legal_acceptances').select('id').limit(1);
+      if (tabloHatasi) {
+        return res.status(503).json({ error: 'Yasal belge kaydı henüz hazır değil.' });
+      }
+    }
+
     const { email, password, ad, soyad, telefon, sehir, panel, store_name, sektor } = req.body;
 
     // Supabase Auth ile kullanıcı oluştur
@@ -41,6 +94,17 @@ router.post('/register',
     }
 
     const userId = authData.user.id;
+
+    if (yasalAyarlar.enabled) {
+      try {
+        await onaylariKaydet(supabaseAdmin, userId,
+          yasalAyarlar, 'registration');
+      } catch (hata) {
+        console.error('[perkuno-kayit-onayi]', hata);
+        await supabaseAdmin.auth.admin.deleteUser(userId);
+        return res.status(503).json({ error: 'Yasal belge onayı kaydedilemedi.' });
+      }
+    }
 
     // profiles tablosuna ekle
     const { error: profileError } = await supabaseAdmin
@@ -163,7 +227,7 @@ router.post('/login',
 
     const { email, password } = req.body;
 
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    const { data, error } = await createAuthClient().auth.signInWithPassword({ email, password });
 
     if (error) {
       // Hata mesajını genel tut - kullanıcı numaralandırmasını önle
@@ -198,7 +262,7 @@ router.post('/refresh', asenkronRota(async (req, res) => {
     return res.status(400).json({ error: 'refreshToken gerekli.' });
   }
 
-  const { data, error } = await supabase.auth.refreshSession({ refresh_token: refreshToken });
+  const { data, error } = await createAuthClient().auth.refreshSession({ refresh_token: refreshToken });
   if (error) {
     return res.status(401).json({ error: 'Token yenilenemedi.' });
   }
@@ -211,19 +275,35 @@ router.post('/refresh', asenkronRota(async (req, res) => {
 
 // ── Çıkış ────────────────────────────────────────────────────
 router.post('/logout', authenticate, asenkronRota(async (req, res) => {
-  await supabase.auth.signOut();
+  const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1];
+  const { error } = await supabaseAdmin.auth.admin.signOut(token, 'local');
+  if (error) return res.status(503).json({ error: 'Oturum sunucuda kapatılamadı.' });
   res.json({ message: 'Çıkış yapıldı.' });
 }));
 
 // ── Profil getir ─────────────────────────────────────────────
 router.get('/me', authenticate, asenkronRota(async (req, res) => {
-  const { data, error } = await supabaseAdmin
+  let { data, error } = await supabaseAdmin
     .from('profiles')
     .select('*')
     .eq('id', req.user.id)
     .single();
-
-  if (error) return res.status(404).json({ error: 'Profil bulunamadı.' });
+  if (!data && error?.code === 'PGRST116') {
+    const meta = req.user.user_metadata || {};
+    const tamAd = String(meta.full_name || meta.name || '').trim().split(/\s+/).filter(Boolean);
+    const ad = String(meta.given_name || tamAd[0] || req.user.email?.split('@')[0] || 'Kullanıcı').slice(0, 100);
+    const soyad = String(meta.family_name || tamAd.slice(1).join(' ') || '').slice(0, 100);
+    const olusturma = await supabaseAdmin.from('profiles')
+      .insert({ id: req.user.id, ad, soyad,
+        profile_photo_url: meta.avatar_url || meta.picture || null })
+      .select('*').single();
+    if (!olusturma.error) { data = olusturma.data; error = null; }
+    else if (olusturma.error.code === '23505') {
+      ({ data, error } = await supabaseAdmin.from('profiles')
+        .select('*').eq('id', req.user.id).single());
+    } else error = olusturma.error;
+  }
+  if (error || !data) return res.status(503).json({ error: 'Profil bilgileri alınamadı.' });
 
   const { data: roleData, error: rolHatasi } = await supabaseAdmin
     .from('user_roles')
@@ -237,7 +317,14 @@ router.get('/me', authenticate, asenkronRota(async (req, res) => {
     .from('stores').select('id,store_name,status').eq('owner_user_id', req.user.id)
     .order('created_at', { ascending: false }).limit(1).maybeSingle();
   if (magazaHatasi) return res.status(503).json({ error: 'Mağaza başvurusu alınamadı.' });
-  res.json({ ...data, roles, magaza_basvurusu: magazaBasvurusu || null });
+  const kimlikAdi = req.user.user_metadata || {};
+  const adParcalari = String(kimlikAdi.full_name || kimlikAdi.name || '').trim().split(/\s+/).filter(Boolean);
+  res.json({ ...data,
+    ad: data.ad || kimlikAdi.given_name || adParcalari[0] || req.user.email?.split('@')[0] || 'Kullanıcı',
+    soyad: data.soyad || kimlikAdi.family_name || adParcalari.slice(1).join(' '),
+    profile_photo_url: data.profile_photo_url || kimlikAdi.avatar_url || kimlikAdi.picture || null,
+    email: req.user.email || null,
+    roles, magaza_basvurusu: magazaBasvurusu || null });
 }));
 
 // ── Profil güncelle ──────────────────────────────────────────
